@@ -66,6 +66,22 @@
 Проверка: `user_low_id` < `user_high_id` - пару (A, B) нельзя записать второй раз как (B, A).
 Индекс: (`user_high_id`) - поиск друзей по второму полю; поиск по `user_low_id` покрывает первичный ключ.
 
+## outbox_messages
+
+Исходящие события. Миграция `0004` добавляет таблицу и частичный индекс по `created_at` для записей
+с пустым `published_at`.
+
+| Поле | Тип | Назначение |
+|---|---|---|
+| id | uuid | Первичный ключ и `event_id` в конверте |
+| routing_key | text | Ключ маршрутизации RabbitMQ |
+| payload | jsonb | Конверт события `tusumba-contracts` |
+| created_at | timestamptz | Когда событие записано в Outbox |
+| published_at | timestamptz, null | Когда брокер подтвердил публикацию |
+
+Несколько экземпляров сервиса выбирают записи через `FOR UPDATE SKIP LOCKED`. Если брокер
+недоступен или очередь ещё не привязана, запись сохраняется для повтора с тем же `event_id`.
+
 ## event_invitations
 
 Приглашения друга на мероприятие.
@@ -146,14 +162,17 @@ Access-токен проверяет `get_current_user` из tusumba-common по
 ## Жизненный цикл запроса в друзья
 
 1. `POST /v1/friend-requests`: проверяется, что адресат существует, это не сам пользователь, они ещё не друзья
-   и между ними нет запроса `pending`. Создаётся `friend_requests` (`pending`), публикуется `FriendRequested`.
+   и между ними нет запроса `pending`. Строка `friend_requests` (`pending`) и событие
+   `FriendRequested` в Outbox фиксируются одной транзакцией. Повторная и встречная отправка
+   при `pending` возвращают `409 friend_request_already_exists`. После отклонения доступна новая отправка.
 2. `POST /v1/friend-requests/{id}/accept` (только адресат): в одной транзакции `status` → `accepted`
    и создаётся строка `friendships` с упорядоченной парой (`user_low_id` < `user_high_id`).
 3. `POST /v1/friend-requests/{id}/decline` (только адресат): `status` → `declined`, дружба не создаётся.
 4. Запрос, адресованный другому пользователю, для `accept` и `decline` считается ненайденным
    (`friend_request_not_found`).
 5. Повторный `accept` или `decline` обработанного запроса не меняет решение и возвращает
-   `friend_request_not_pending`.
+   `409 friend_request_not_pending`. Адресат видит ожидающие запросы, отправитель видит их историю
+   и текущие статусы через `GET /v1/friend-requests?direction=outgoing`.
 
 ## Приглашение на мероприятие
 

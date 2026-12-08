@@ -5,6 +5,7 @@ x-service: &service
     SERVICE_NAME: identity
     ENVIRONMENT: local
     DATABASE_URL: postgresql+asyncpg://tusumba:tusumba@postgres:5432/tusumba
+    RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
     JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
     JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
     SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-service-token}
@@ -29,6 +30,13 @@ services:
       timeout: 3s
       retries: 10
 
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+
   migrate:
     <<: *service
     command: ["alembic", "upgrade", "head"]
@@ -42,6 +50,9 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      rabbitmq:
+        condition: service_started
 
 volumes:
   postgres-data:
+  rabbitmq-data:
