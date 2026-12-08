@@ -10,7 +10,7 @@
 - поиск пользователей со статусом дружбы, запросы в друзья (отправка, входящие и отправленные, принятие и отклонение), список друзей;
 - приглашение друга на мероприятие и входящие приглашения.
 
-База данных `identity_db`: `users`, `refresh_tokens`, `friend_requests`, `friendships`, `event_invitations` (в миграциях пока нет `event_invitations`).
+В схеме `identity` хранятся `users`, `refresh_tokens`, `friend_requests`, `friendships` и `outbox_messages`.
 
 ## API
 
@@ -31,7 +31,8 @@
 
 Внутренний (только для сервисов, с сервисным токеном): `GET /internal/users/{id}/friends`, нужен Ticketing для списка «кто из друзей идёт».
 
-События в RabbitMQ: `FriendRequested`, `EventInvitationSent`.
+Новый запрос в друзья сохраняется вместе с событием `FriendRequested`. Фоновый обработчик
+повторяет публикацию в RabbitMQ до подтверждения доставки в очередь.
 
 Закрывает требования: #18109, #18117, #18118, #18990, #18998.
 
@@ -48,7 +49,7 @@ uv sync
 cp .env.example .env
 uv run python -m tusumba_common.testing dev-keys   # тестовая пара ключей: private.pem и public.pem
 # впишите private.pem в JWT_PRIVATE_KEY, public.pem в JWT_PUBLIC_KEY в .env (PEM одной строкой с \n)
-docker compose up -d postgres
+docker compose up -d postgres rabbitmq
 uv run --env-file .env alembic upgrade head
 uv run --env-file .env uvicorn app.main:create_app --factory --reload
 ```
@@ -60,6 +61,8 @@ uv run --env-file .env uvicorn app.main:create_app --factory --reload
 | Переменная | По умолчанию | Что это |
 |---|---|---|
 | `DATABASE_URL` | обязательна | `postgresql+asyncpg://user:password@host:5432/db` |
+| `RABBITMQ_URL` | обязательна для публикации | Адрес RabbitMQ. Без этой настройки события копятся в Outbox |
+| `OUTBOX_POLL_SECONDS` | `1.0` | Интервал опроса Outbox в секундах |
 | `JWT_PRIVATE_KEY` | обязательна | закрытый ключ RS256 в PEM, только у Identity, подписывает токены |
 | `JWT_PUBLIC_KEY` | обязательна | публичный ключ в PEM, tusumba-common проверяет им access-токены; тот же ключ задаётся всем сервисам |
 | `SERVICE_TOKEN` | обязательна для `/internal` | общий сервисный токен для `X-Service-Token` |
@@ -72,10 +75,11 @@ uv run --env-file .env uvicorn app.main:create_app --factory --reload
 uv run ruff format --check .
 uv run ruff check .
 uv run mypy .
-uv run pytest      # PostgreSQL поднимается через testcontainers (нужен Docker)
+uv run pytest      # PostgreSQL и RabbitMQ поднимаются через testcontainers (нужен Docker)
 ```
 
-Без Docker тесты идут на уже запущенном PostgreSQL: `TEST_DATABASE_URL=postgresql+asyncpg://... uv run pytest`.
+Для запуска без Docker укажите изолированные экземпляры PostgreSQL и RabbitMQ через
+`TEST_DATABASE_URL` и `TEST_RABBITMQ_URL`. Тест доставки сам привязывает очередь к событию.
 
 ## Токены и сессии
 

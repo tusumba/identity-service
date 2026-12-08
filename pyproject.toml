@@ -12,7 +12,9 @@ dependencies = [
     "asyncpg>=0.29",
     "alembic>=1.13",
     "argon2-cffi>=23.1",
+    "faststream[rabbit]>=0.6,<0.7",
     "tusumba-common @ git+https://github.com/tusumba/tusumba-common.git@v0.3.0",
+    "tusumba-contracts @ git+https://github.com/tusumba/tusumba-contracts.git@v0.1.0",
 ]
 
 [dependency-groups]

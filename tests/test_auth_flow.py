@@ -3,7 +3,7 @@
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
 import httpx2
 import jwt
@@ -104,7 +104,7 @@ async def test_token_passes_check_in_another_service(
     install_error_handlers(other)
 
     @other.get("/whoami")
-    async def whoami(user: CurrentUser = Depends(get_current_user)) -> dict[str, Any]:
+    async def whoami(user: Annotated[CurrentUser, Depends(get_current_user)]) -> dict[str, Any]:
         return {"id": user.id, "roles": user.roles}
 
     body = await register(client)
