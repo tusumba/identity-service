@@ -10,7 +10,7 @@
 - поиск пользователей со статусом дружбы, запросы в друзья (отправка, входящие и отправленные, принятие и отклонение), список друзей;
 - приглашение друга на мероприятие и входящие приглашения.
 
-В схеме `identity` хранятся `users`, `refresh_tokens`, `friend_requests`, `friendships` и `outbox_messages`.
+В схеме `identity` хранятся `users`, `refresh_tokens`, `friend_requests`, `friendships`, `event_invitations` и `outbox_messages`.
 
 ## API
 
@@ -31,8 +31,10 @@
 
 Внутренний (только для сервисов, с сервисным токеном): `GET /internal/users/{id}/friends`, нужен Ticketing для списка «кто из друзей идёт».
 
-Новый запрос в друзья сохраняется вместе с событием `FriendRequested`. Фоновый обработчик
-повторяет публикацию в RabbitMQ до подтверждения доставки в очередь.
+Новый запрос в друзья сохраняется вместе с `FriendRequested`, приглашение на мероприятие —
+с `EventInvitationSent`. Перед сохранением приглашения Identity проверяет дружбу и доступность
+мероприятия в Events. Фоновый обработчик повторяет публикацию событий в RabbitMQ до подтверждения
+доставки в очередь.
 
 Закрывает требования: #18109, #18117, #18118, #18990, #18998.
 
@@ -63,9 +65,10 @@ uv run --env-file .env uvicorn app.main:create_app --factory --reload
 | `DATABASE_URL` | обязательна | `postgresql+asyncpg://user:password@host:5432/db` |
 | `RABBITMQ_URL` | обязательна для публикации | Адрес RabbitMQ. Без этой настройки события копятся в Outbox |
 | `OUTBOX_POLL_SECONDS` | `1.0` | Интервал опроса Outbox в секундах |
+| `EVENTS_URL` | `http://events:8000` | адрес Events для проверки доступности мероприятия |
 | `JWT_PRIVATE_KEY` | обязательна | закрытый ключ RS256 в PEM, только у Identity, подписывает токены |
 | `JWT_PUBLIC_KEY` | обязательна | публичный ключ в PEM, tusumba-common проверяет им access-токены; тот же ключ задаётся всем сервисам |
-| `SERVICE_TOKEN` | обязательна для `/internal` | общий сервисный токен для `X-Service-Token` |
+| `SERVICE_TOKEN` | обязательна для внутренних запросов | общий сервисный токен для `X-Service-Token` |
 | `ACCESS_TOKEN_TTL_SECONDS` | `900` | время жизни access-токена |
 | `REFRESH_TOKEN_TTL_SECONDS` | `2592000` | время жизни refresh-токена (30 дней) |
 
