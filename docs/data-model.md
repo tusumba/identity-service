@@ -96,7 +96,7 @@
 
 Проверка: `from_user_id` ≠ `to_user_id`.
 Уникальность: (`event_id`, `from_user_id`, `to_user_id`) - одно приглашение друга на мероприятие от одного пользователя.
-Индекс: (`to_user_id`, `created_at`) - входящие приглашения (`GET /v1/me/invitations`).
+Индекс: (`to_user_id`, `created_at`, `id`) - стабильная сортировка входящих приглашений (`GET /v1/me/invitations`).
 
 ## refresh_tokens
 
@@ -176,8 +176,10 @@ Access-токен проверяет `get_current_user` из tusumba-common по
 
 ## Приглашение на мероприятие
 
-`POST /v1/events/{id}/invitations`: проверяется, что адресат - друг, а мероприятие существует
-и опубликовано (вызов Events & Clubs). Создаётся `event_invitations`, публикуется `EventInvitationSent`.
+`POST /v1/events/{id}/invitations` проверяет подтверждённую дружбу и доступность мероприятия через
+`GET /internal/events/{id}`. Запись `event_invitations` и `EventInvitationSent` в Outbox сохраняются
+в одной транзакции. Повторное приглашение от того же пользователя возвращает `409 invitation_already_exists`.
+`GET /v1/me/invitations` возвращает только приглашения текущему пользователю, новые первыми.
 Список «кто из друзей идёт» строит Ticketing: друзей пользователя он получает через
 `GET /internal/users/{id}/friends` и пересекает со своими `registrations`.
 

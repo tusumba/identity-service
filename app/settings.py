@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     database_echo: bool = False
     rabbitmq_url: SecretStr | None = None
     outbox_poll_seconds: float = Field(default=1.0, gt=0)
+    events_url: str = "http://events:8000"
 
     # Закрытый ключ Identity (PEM, допустим вид с \n одной строкой). Публичный ключ для
     # остальных сервисов задаётся переменной JWT_PUBLIC_KEY (tusumba-common).

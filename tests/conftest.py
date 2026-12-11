@@ -1,5 +1,7 @@
 import os
+import uuid
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx2
@@ -7,12 +9,15 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from testcontainers.community.postgres import PostgresContainer
 from tusumba_common.testing import generate_keypair
 
-from app.db import create_engine, get_session
+from app.auth.tokens import issue_access_token
+from app.db import create_engine, create_sessionmaker, get_session
 from app.main import create_app
+from app.models import OutboxMessage, User
 from app.settings import Settings
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
@@ -95,3 +100,77 @@ async def client(app: FastAPI, session: AsyncSession) -> AsyncIterator[httpx2.As
     transport = httpx2.ASGITransport(app=app)
     async with httpx2.AsyncClient(transport=transport, base_url="http://test") as test_client:
         yield test_client
+
+
+@dataclass(frozen=True)
+class Person:
+    user: User
+    headers: dict[str, str]
+
+    @property
+    def public(self) -> dict[str, str]:
+        return {"id": str(self.user.id), "nickname": self.user.nickname}
+
+
+@pytest.fixture
+async def social_db(
+    settings: Settings, app: FastAPI
+) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    engine = create_engine(settings)
+    sessions = create_sessionmaker(engine)
+    app.state.sessionmaker = sessions
+    try:
+        yield sessions
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def people(
+    social_db: async_sessionmaker[AsyncSession], settings: Settings
+) -> AsyncIterator[tuple[Person, Person, Person]]:
+    user_ids = sorted(uuid.uuid4() for _ in range(3))
+    users = [
+        User(
+            id=user_id,
+            email=f"{user_id}@example.com",
+            nickname=f"social_{user_id.hex[:24]}",
+            password_hash="-",  # noqa: S106
+        )
+        for user_id in user_ids
+    ]
+    async with social_db.begin() as db:
+        db.add_all(users)
+    first, second, third = (
+        Person(
+            user,
+            {"Authorization": f"Bearer {issue_access_token(settings, user.id, user.global_role)}"},
+        )
+        for user in users
+    )
+    try:
+        yield first, second, third
+    finally:
+        async with social_db.begin() as db:
+            await db.execute(
+                delete(OutboxMessage).where(
+                    OutboxMessage.payload["payload"]["from_user_id"].astext.in_(
+                        [str(user_id) for user_id in user_ids]
+                    )
+                )
+            )
+            await db.execute(delete(User).where(User.id.in_(user_ids)))
+
+
+@pytest.fixture
+async def social_client(
+    app: FastAPI, social_db: async_sessionmaker[AsyncSession]
+) -> AsyncIterator[httpx2.AsyncClient]:
+    transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
+    async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
+
+
+def assert_error(response: httpx2.Response, status: int, code: str) -> None:
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code

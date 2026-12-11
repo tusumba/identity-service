@@ -2,31 +2,27 @@ import asyncio
 import json
 import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from dataclasses import dataclass
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from fastapi import FastAPI
 from faststream.rabbit import RabbitBroker, RabbitQueue
 from pydantic import SecretStr
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 from tusumba_contracts import FriendRequested, parse_envelope
 
-from app.auth.tokens import issue_access_token
-from app.db import create_engine, create_sessionmaker
 from app.events import EVENT_EXCHANGE, logger, publish_pending
 from app.friends import service
 from app.main import create_app
-from app.models import FriendRequest, Friendship, OutboxMessage, User
+from app.models import FriendRequest, Friendship, OutboxMessage
 from app.settings import Settings
-from tests.conftest import SERVICE_TOKEN
+from tests.conftest import SERVICE_TOKEN, Person, assert_error
 
 REQUESTS = "/v1/friend-requests"
 FRIENDS = "/v1/me/friends"
@@ -50,75 +46,6 @@ def rabbitmq_url() -> Iterator[str]:
         )
 
 
-@dataclass(frozen=True)
-class Person:
-    user: User
-    headers: dict[str, str]
-
-    @property
-    def public(self) -> dict[str, str]:
-        return {"id": str(self.user.id), "nickname": self.user.nickname}
-
-
-@pytest.fixture
-async def social_db(
-    settings: Settings, app: FastAPI
-) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    engine = create_engine(settings)
-    sessions = create_sessionmaker(engine)
-    app.state.sessionmaker = sessions
-    try:
-        yield sessions
-    finally:
-        await engine.dispose()
-
-
-@pytest.fixture
-async def people(
-    social_db: async_sessionmaker[AsyncSession], settings: Settings
-) -> AsyncIterator[tuple[Person, Person, Person]]:
-    user_ids = sorted(uuid.uuid4() for _ in range(3))
-    users = [
-        User(
-            id=user_id,
-            email=f"{user_id}@example.com",
-            nickname=f"social_{user_id.hex[:24]}",
-            password_hash="-",  # noqa: S106
-        )
-        for user_id in user_ids
-    ]
-    async with social_db.begin() as db:
-        db.add_all(users)
-    first, second, third = (
-        Person(
-            user,
-            {"Authorization": f"Bearer {issue_access_token(settings, user.id, user.global_role)}"},
-        )
-        for user in users
-    )
-    try:
-        yield first, second, third
-    finally:
-        async with social_db.begin() as db:
-            await db.execute(
-                delete(OutboxMessage).where(
-                    OutboxMessage.payload["payload"]["from_user_id"].astext.in_(
-                        [str(user_id) for user_id in user_ids]
-                    )
-                )
-            )
-            await db.execute(delete(User).where(User.id.in_(user_ids)))
-
-
-@pytest.fixture
-async def social_client(
-    app: FastAPI, social_db: async_sessionmaker[AsyncSession]
-) -> AsyncIterator[httpx2.AsyncClient]:
-    transport = httpx2.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-
-
 async def send(client: httpx2.AsyncClient, sender: Person, to: Person) -> httpx2.Response:
     return await client.post(REQUESTS, json={"to_user_id": str(to.user.id)}, headers=sender.headers)
 
@@ -130,11 +57,6 @@ async def get(
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()
     return body
-
-
-def assert_error(response: httpx2.Response, status: int, code: str) -> None:
-    assert response.status_code == status, response.text
-    assert response.json()["error"]["code"] == code
 
 
 async def test_accept_lifecycle(
