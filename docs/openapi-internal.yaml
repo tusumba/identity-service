@@ -16,6 +16,40 @@ externalDocs:
 security:
   - ServiceToken: []
 paths:
+  /internal/users/{id}/email:
+    get:
+      operationId: getUserEmailInternal
+      summary: Email пользователя для отправки уведомлений
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Email пользователя
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum: [no-store]
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [email]
+                properties:
+                  email:
+                    type: string
+                    format: email
+        '403':
+          description: Неверный или отсутствующий сервисный токен
+        '404':
+          description: user_not_found
+        '422':
+          description: Некорректный UUID пользователя
   /internal/users/{id}/friends:
     get:
       operationId: getUserFriendsInternal
