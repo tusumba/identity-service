@@ -1,18 +1,19 @@
-"""POST /v1/auth/register, /login, /refresh и /logout по OpenAPI Identity & Social."""
+"""Авторизация и профиль текущего пользователя по OpenAPI Identity & Social."""
 
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Request, Response
+from fastapi import APIRouter, Body, Depends, Request, Response
 from pydantic import BaseModel
+from tusumba_common import CurrentUser, get_current_user
 
-from app.auth import service, validation
+from app.auth import errors, service, validation
 from app.db import Session
 from app.models import User
 from app.settings import Settings
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(tags=["auth"])
 
 # Тела разбираем сами (validation.py): в OpenAPI это RegisterRequest, LoginRequest и RefreshRequest.
 RawBody = Annotated[Any, Body()]
@@ -64,21 +65,21 @@ def _auth_response(user: User, pair: service.TokenPair) -> AuthResponse:
     )
 
 
-@router.post("/register", status_code=201)
+@router.post("/auth/register", status_code=201)
 async def register(request: Request, db: Session, body: RawBody) -> AuthResponse:
     email, nickname, password = validation.parse_register(body)
     user, pair = await service.register(db, _settings(request), email, nickname, password)
     return _auth_response(user, pair)
 
 
-@router.post("/login")
+@router.post("/auth/login")
 async def login(request: Request, db: Session, body: RawBody) -> AuthResponse:
     login_, password = validation.parse_login(body)
     user, pair = await service.login(db, _settings(request), login_, password)
     return _auth_response(user, pair)
 
 
-@router.post("/refresh")
+@router.post("/auth/refresh")
 async def refresh(request: Request, db: Session, body: RefreshRequest) -> TokenPair:
     pair = await service.refresh(db, _settings(request), body.refresh_token)
     return TokenPair(
@@ -88,7 +89,22 @@ async def refresh(request: Request, db: Session, body: RefreshRequest) -> TokenP
     )
 
 
-@router.post("/logout", status_code=204)
+@router.post("/auth/logout", status_code=204)
 async def logout(request: Request, db: Session, body: RefreshRequest) -> Response:
     await service.logout(db, _settings(request), body.refresh_token)
     return Response(status_code=204)
+
+
+@router.get("/me", operation_id="getMe")
+async def get_me(
+    db: Session, current_user: Annotated[CurrentUser, Depends(get_current_user)], response: Response
+) -> UserPrivate:
+    try:
+        user_id = uuid.UUID(current_user.id)
+    except ValueError:
+        raise errors.invalid_access_token() from None
+    user = await db.get(User, user_id)
+    if user is None:
+        raise errors.invalid_access_token()
+    response.headers["Cache-Control"] = "no-store"
+    return UserPrivate.of(user)

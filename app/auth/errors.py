@@ -22,3 +22,9 @@ def invalid_credentials() -> ApiError:
 
 def invalid_refresh_token() -> ApiError:
     return ApiError(401, "invalid_refresh_token", "Сессия истекла, войдите заново.")
+
+
+def invalid_access_token() -> ApiError:
+    return ApiError(
+        401, "invalid_token", "Недействительный токен", headers={"WWW-Authenticate": "Bearer"}
+    )
