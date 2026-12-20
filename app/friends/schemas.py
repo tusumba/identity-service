@@ -11,6 +11,10 @@ class UserPublic(BaseModel):
     nickname: str
 
 
+class RecipientRequest(BaseModel):
+    to_user_id: uuid.UUID
+
+
 class FriendRequestItem(BaseModel):
     id: uuid.UUID
     from_user: UserPublic

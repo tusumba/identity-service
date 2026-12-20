@@ -8,6 +8,7 @@ from tusumba_common import install_error_handlers
 from app.api import health, internal, v1
 from app.db import create_engine, create_sessionmaker
 from app.events import run_outbox
+from app.events_client import EventsClient
 from app.logging import configure_logging
 from app.middleware import RequestIdMiddleware
 from app.settings import Settings
@@ -22,6 +23,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine = create_engine(settings)
         sessions = create_sessionmaker(engine)
         app.state.sessionmaker = sessions
+        events = EventsClient(settings.events_url)
+        app.state.events_client = events
         outbox = None
         if settings.rabbitmq_url is not None:
             outbox = asyncio.create_task(
@@ -38,7 +41,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     with suppress(asyncio.CancelledError):
                         await outbox
             finally:
-                await engine.dispose()
+                try:
+                    await events.aclose()
+                finally:
+                    await engine.dispose()
 
     app = FastAPI(title=settings.service_name, lifespan=lifespan)
     app.state.settings = settings

@@ -1,23 +1,15 @@
 import uuid
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter
 from pydantic import BaseModel
-from tusumba_common import CurrentUser, get_current_user
 
+from app.api.deps import AuthenticatedUser, Page, PageSize
 from app.db import Session
 from app.friends import service
-from app.friends.schemas import FriendItem, FriendRequestItem
+from app.friends.schemas import FriendItem, FriendRequestItem, RecipientRequest
 from app.friends.service import RequestDirection
 
 router = APIRouter(tags=["friends"])
-AuthenticatedUser = Annotated[CurrentUser, Depends(get_current_user)]
-Page = Annotated[int, Query(ge=1)]
-PageSize = Annotated[int, Query(ge=1, le=100)]
-
-
-class RecipientRequest(BaseModel):
-    to_user_id: uuid.UUID
 
 
 class FriendRequestList(BaseModel):

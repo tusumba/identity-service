@@ -6,6 +6,7 @@ x-service: &service
     ENVIRONMENT: local
     DATABASE_URL: postgresql+asyncpg://tusumba:tusumba@postgres:5432/tusumba
     RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    EVENTS_URL: ${EVENTS_URL:-http://events:8000}
     JWT_PRIVATE_KEY: ${JWT_PRIVATE_KEY:-}
     JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:-}
     SERVICE_TOKEN: ${SERVICE_TOKEN:-dev-service-token}
