@@ -133,6 +133,27 @@ async def test_refresh_token_claims(client: httpx2.AsyncClient, keypair: tuple[s
     assert "roles" not in payload
 
 
+async def test_profile_after_refresh_requires_access_token(client: httpx2.AsyncClient) -> None:
+    registered = await register(client)
+    refreshed = await refresh(client, registered["refresh_token"])
+    assert refreshed.status_code == 200
+    tokens = refreshed.json()
+
+    anonymous = await client.get("/v1/me")
+    assert anonymous.status_code == 401
+    refresh_as_access = await client.get(
+        "/v1/me", headers={"Authorization": f"Bearer {tokens['refresh_token']}"}
+    )
+    assert refresh_as_access.status_code == 401
+
+    profile = await client.get(
+        "/v1/me", headers={"Authorization": f"Bearer {tokens['access_token']}"}
+    )
+    assert profile.status_code == 200
+    assert profile.json() == registered["user"]
+    assert profile.headers["Cache-Control"] == "no-store"
+
+
 @pytest.mark.parametrize("field", ["email", "nickname", "password"])
 async def test_register_requires_all_fields(client: httpx2.AsyncClient, field: str) -> None:
     for value in (None, "", "   "):
