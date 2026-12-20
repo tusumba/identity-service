@@ -9,15 +9,15 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from faststream.rabbit import RabbitBroker, RabbitQueue
+from faststream.rabbit import Channel, RabbitBroker, RabbitQueue
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
-from tusumba_contracts import FriendRequested, parse_envelope
+from tusumba_contracts import EventInvitationSent, FriendRequested, parse_envelope
 
-from app.events import EVENT_EXCHANGE, logger, publish_pending
+from app.events import EVENT_EXCHANGE, enqueue_event, publish_pending
 from app.friends import service
 from app.main import create_app
 from app.models import FriendRequest, Friendship, OutboxMessage
@@ -391,55 +391,89 @@ async def test_outbox_retries_using_same_envelope(
     )
 
 
-async def test_running_app_retries_unroutable_event(
+async def test_outbox_continues_other_routes_and_retries_returned_events(
     social_client: httpx2.AsyncClient,
     people: tuple[Person, Person, Person],
     social_db: async_sessionmaker[AsyncSession],
     settings: Settings,
     rabbitmq_url: str,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sender, recipient, _ = people
-    rejected = asyncio.Event()
+    async with social_db.begin() as db:
+        for _ in range(2):
+            enqueue_event(
+                db,
+                EventInvitationSent(
+                    invitation_id=uuid.uuid4(),
+                    event_id=uuid.uuid4(),
+                    from_user_id=sender.user.id,
+                    to_user_id=recipient.user.id,
+                ),
+            )
+    assert (await send(social_client, sender, recipient)).status_code == 201
+    async with social_db() as db:
+        messages = (
+            await db.scalars(
+                select(OutboxMessage).order_by(OutboxMessage.created_at, OutboxMessage.id)
+            )
+        ).all()
+    first_invitation, second_invitation, friend_request = messages
+    assert (
+        first_invitation.routing_key
+        == second_invitation.routing_key
+        == EventInvitationSent.routing_key
+    )
+    assert friend_request.routing_key == FriendRequested.routing_key
 
-    def observe_warning(message: str, error_type: str) -> None:
-        if error_type == "PublishError":
-            rejected.set()
-
-    monkeypatch.setattr(logger, "warning", observe_warning)
     publisher = create_app(
         settings.model_copy(
             update={"rabbitmq_url": SecretStr(rabbitmq_url), "outbox_poll_seconds": 0.05}
         )
     )
-    async with RabbitBroker(rabbitmq_url) as receiver:
+    async with RabbitBroker(
+        rabbitmq_url, default_channel=Channel(on_return_raises=True)
+    ) as receiver:
         exchange = await receiver.declare_exchange(EVENT_EXCHANGE)
-        async with publisher.router.lifespan_context(publisher):
-            sent = await send(social_client, sender, recipient)
-            assert sent.status_code == 201
-            await asyncio.wait_for(rejected.wait(), timeout=10)
-            async with social_db() as db:
-                outbox = (await db.scalars(select(OutboxMessage))).one()
-                assert outbox.published_at is None
+        queue = await receiver.declare_queue(
+            RabbitQueue(f"identity.test.{friend_request.id}", exclusive=True)
+        )
+        await queue.bind(exchange, FriendRequested.routing_key)
 
-            queue = await receiver.declare_queue(
-                RabbitQueue(f"identity.test.{outbox.id}", exclusive=True)
+        # Двух попыток хватает на возврат первого приглашения и публикацию запроса в друзья.
+        assert await publish_pending(social_db, receiver, limit=2) == 1
+        async with social_db() as db:
+            pending = set(
+                await db.scalars(
+                    select(OutboxMessage.id).where(OutboxMessage.published_at.is_(None))
+                )
             )
-            await queue.bind(exchange, FriendRequested.routing_key)
-            async with asyncio.timeout(10), queue.iterator() as deliveries:
-                delivered = await anext(deliveries)
-                async with delivered.process():
-                    assert delivered.message_id == str(outbox.id)
-                    assert delivered.routing_key == FriendRequested.routing_key
-                    assert json.loads(delivered.body) == outbox.payload
+            assert pending == {first_invitation.id, second_invitation.id}
 
-            async with asyncio.timeout(10):
+        async with asyncio.timeout(10), queue.iterator() as deliveries:
+            delivered = await anext(deliveries)
+            async with delivered.process():
+                assert delivered.message_id == str(friend_request.id)
+                assert delivered.routing_key == FriendRequested.routing_key
+                assert json.loads(delivered.body) == friend_request.payload
+
+            await queue.bind(exchange, EventInvitationSent.routing_key)
+            async with publisher.router.lifespan_context(publisher):
+                for invitation in (first_invitation, second_invitation):
+                    delivered = await anext(deliveries)
+                    async with delivered.process():
+                        assert delivered.message_id == str(invitation.id)
+                        assert delivered.routing_key == EventInvitationSent.routing_key
+                        assert json.loads(delivered.body) == invitation.payload
+
+                # Подтверждение доставки может прийти чуть раньше коммита published_at.
                 while True:
                     async with social_db() as db:
-                        published_at = await db.scalar(
-                            select(OutboxMessage.published_at).where(OutboxMessage.id == outbox.id)
+                        pending_id = await db.scalar(
+                            select(OutboxMessage.id)
+                            .where(OutboxMessage.published_at.is_(None))
+                            .limit(1)
                         )
-                    if published_at is not None:
+                    if pending_id is None:
                         break
                     await asyncio.sleep(0.01)
 
